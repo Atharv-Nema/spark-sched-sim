@@ -3,6 +3,7 @@ cachetools==5.3.1
 certifi==2023.7.22
 charset-normalizer==3.2.0
 cloudpickle==2.2.1
+docstring_parser==0.18.0
 Farama-Notifications==0.0.4
 filelock==3.12.4
 google-auth==2.23.0
@@ -46,7 +47,9 @@ torch-sparse==0.6.17
 torchaudio==2.0.2
 torchvision==0.15.2
 tqdm==4.66.1
-typing_extensions==4.8.0
+typeguard==4.7.0
+typing_extensions==4.16.0
+tyro==1.0.17
 urllib3==1.26.16
 Werkzeug==2.3.7
 zipp==3.17.0

@@ -7,5 +7,6 @@ __pycache__/
 artifacts/
 data/
 count_params.py
-eval*
+/eval*
 test/old_test.py
+results/

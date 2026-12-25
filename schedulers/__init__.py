@@ -4,6 +4,8 @@ __all__ = [
     "DecimaScheduler",
     "RandomScheduler",
     "RoundRobinScheduler",
+    "SJFCPScheduler",
+    "WeightedFairScheduler",
     "make_scheduler",
 ]
 
@@ -11,7 +13,12 @@ from copy import deepcopy
 
 from .scheduler import Scheduler, TrainableScheduler
 from .decima import DecimaScheduler
-from .heuristics import RandomScheduler, RoundRobinScheduler
+from .heuristics import (
+    RandomScheduler,
+    RoundRobinScheduler,
+    SJFCPScheduler,
+    WeightedFairScheduler,
+)
 
 
 def make_scheduler(agent_cfg):

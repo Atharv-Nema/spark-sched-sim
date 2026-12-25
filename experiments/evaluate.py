@@ -15,7 +15,7 @@ import random
 import time
 from dataclasses import dataclass, field
 from multiprocessing import Pool
-from typing import Literal, cast
+from typing import Annotated, Literal, cast
 
 import gymnasium as gym
 import numpy as np
@@ -24,10 +24,17 @@ import tyro
 from scipy import stats
 
 from cfg_loader import load
-from schedulers import RandomScheduler, RoundRobinScheduler, Scheduler, make_scheduler
+from schedulers import (
+    RandomScheduler,
+    RoundRobinScheduler,
+    Scheduler,
+    SJFCPScheduler,
+    WeightedFairScheduler,
+    make_scheduler,
+)
 from spark_sched_sim import SparkSchedSimEnv, metrics
 
-from .schemas import EnvConfig, EpisodeResult, write_results
+from .schemas import EnvArgs, EnvConfig, EpisodeResult, write_results
 
 # Each seed is one job sequence. Training uses seeds 42 to
 # 42 + num_sequences * num_iterations - 1, so evaluation seeds are unseen
@@ -37,26 +44,18 @@ Split = Literal["val", "test"]
 SPLIT_SEED_START: dict[Split, int] = {"val": 10_000, "test": 20_000}
 MAX_SEEDS_PER_SPLIT = 10_000
 
-# Simulator constants, kept equal to the repo's configs (ms of simulated time).
-MOVING_DELAY_MS = 2000.0
-WARMUP_DELAY_MS = 1000.0
-
 
 @dataclass(frozen=True)
 class EvalArgs:
     """Evaluate schedulers on a fixed set of job-arrival sequences."""
 
     schedulers: list[str] = field(default_factory=lambda: ["fifo", "fair"])
-    """fifo, fair, random, or decima[:path/to/model.pt]"""
+    """fifo, fair, random, sjf_cp, naive_wfair, wfair:<alpha>, or decima[:path/to/model.pt]"""
     split: Split = "test"
     """val for choosing checkpoints or parameters, test for reported results"""
     num_seeds: int = 20
     """number of job sequences per scheduler"""
-    num_executors: int = 10
-    job_arrival_cap: int = 50
-    """number of jobs per episode"""
-    job_arrival_rate: float = 4.0e-5
-    """jobs per ms of simulated time (4e-5 is a 25 s mean interarrival time)"""
+    env: Annotated[EnvArgs, tyro.conf.OmitArgPrefixes] = EnvArgs()
     workers: int = 1
     """parallel episodes (use 1 when measuring decision latency)"""
     out: str | None = None
@@ -73,8 +72,11 @@ class EpisodeTask:
 
 def build_scheduler(name: str, num_executors: int) -> Scheduler:
     """Scheduler names:
-    fifo, fair, random, or decima[:path/to/model.pt] (defaults to the
-    pretrained model shipped with the repo).
+    fifo, fair, random, sjf_cp,
+    naive_wfair (weighted fair with alpha = 1),
+    wfair:<alpha> (weighted fair, e.g. wfair:-1.0),
+    decima[:path/to/model.pt] (defaults to the pretrained model shipped with
+    the repo).
     """
     if name == "fifo":
         return RoundRobinScheduler(num_executors, dynamic_partition=False)
@@ -82,6 +84,12 @@ def build_scheduler(name: str, num_executors: int) -> Scheduler:
         return RoundRobinScheduler(num_executors, dynamic_partition=True)
     if name == "random":
         return RandomScheduler()
+    if name == "sjf_cp":
+        return SJFCPScheduler(num_executors)
+    if name == "naive_wfair":
+        return WeightedFairScheduler(num_executors, alpha=1.0)
+    if name.startswith("wfair:"):
+        return WeightedFairScheduler(num_executors, alpha=float(name.split(":", 1)[1]))
     if name.startswith("decima"):
         _, _, path = name.partition(":")
         cfg = load(filename=osp.join("config", "decima_tpch.yaml"))
@@ -152,14 +160,7 @@ def summarise(results: list[EpisodeResult], sched_names: list[str]) -> None:
 def main() -> None:
     args = tyro.cli(EvalArgs)
 
-    env_cfg: EnvConfig = {
-        "num_executors": args.num_executors,
-        "job_arrival_cap": args.job_arrival_cap,
-        "job_arrival_rate": args.job_arrival_rate,
-        "moving_delay": MOVING_DELAY_MS,
-        "warmup_delay": WARMUP_DELAY_MS,
-        "data_sampler_cls": "TPCHDataSampler",
-    }
+    env_cfg = args.env.to_env_cfg()
     assert 2 <= args.num_seeds <= MAX_SEEDS_PER_SPLIT, (
         f"--num-seeds must be in [2, {MAX_SEEDS_PER_SPLIT}] (a confidence interval needs 2, "
         "and more would run into the next split's seeds)"

@@ -5,6 +5,11 @@ import pathlib
 from dataclasses import asdict, dataclass, fields
 from typing import NotRequired, TypedDict
 
+# Fixed simulator settings, never varied (ms of simulated time).
+MOVING_DELAY_MS = 2000.0
+WARMUP_DELAY_MS = 1000.0
+DATA_SAMPLER_CLS = "TPCHDataSampler"
+
 
 class EnvConfig(TypedDict):
     """Settings passed to `SparkSchedSimEnv`."""
@@ -16,6 +21,26 @@ class EnvConfig(TypedDict):
     warmup_delay: float
     data_sampler_cls: str
     render_mode: NotRequired[str]
+
+
+@dataclass(frozen=True)
+class EnvArgs:
+    """Workload settings that vary between experiments."""
+    num_executors: int = 50
+    job_arrival_cap: int = 50
+    """number of jobs per episode"""
+    job_arrival_rate: float = 4.0e-5
+    """jobs per ms of simulated time (4e-5 is a 25 s mean interarrival time)"""
+
+    def to_env_cfg(self) -> EnvConfig:
+        return {
+            "num_executors": self.num_executors,
+            "job_arrival_cap": self.job_arrival_cap,
+            "job_arrival_rate": self.job_arrival_rate,
+            "moving_delay": MOVING_DELAY_MS,
+            "warmup_delay": WARMUP_DELAY_MS,
+            "data_sampler_cls": DATA_SAMPLER_CLS,
+        }
 
 
 @dataclass(frozen=True)

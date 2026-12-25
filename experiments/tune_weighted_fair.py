@@ -85,7 +85,7 @@ def main() -> None:
     print(f"Split: {args.split} (seeds {seeds.start} to {seeds.stop - 1})")
     print(f"{len(alphas)} alphas x {len(seeds)} seeds = {len(tasks)} episodes...", flush=True)
     with Pool(os.cpu_count()) as pool:
-        results: list[EpisodeResult] = pool.map(run_episode, tasks)
+        results: list[EpisodeResult] = [r for r, _ in pool.map(run_episode, tasks)]
 
     out = osp.join(
         "results", f"tune_wfair_{args.split}_{time.strftime('%Y%m%d_%H%M%S')}.csv"

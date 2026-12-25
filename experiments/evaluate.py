@@ -13,6 +13,7 @@ it with --workers 1, since parallel workers compete for the CPU.
 import os.path as osp
 import random
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from multiprocessing import Pool
 from typing import Annotated, Literal, cast
@@ -34,7 +35,7 @@ from schedulers import (
 )
 from spark_sched_sim import SparkSchedSimEnv, metrics
 
-from .schemas import EnvArgs, EnvConfig, EpisodeResult, write_results
+from .schemas import EnvArgs, EnvConfig, EpisodeResult, EpisodeTrace, write_results, write_traces
 
 # Each seed is one job sequence. Training uses seeds 42 to
 # 42 + num_sequences * num_iterations - 1, so evaluation seeds are unseen
@@ -60,6 +61,8 @@ class EvalArgs:
     """parallel episodes (use 1 when measuring decision latency)"""
     out: str | None = None
     """CSV path, None means results/eval_<split>_<time>.csv"""
+    traces: bool = False
+    """also save per-decision latencies and event gaps to <out>.npz (Figure 15b)"""
 
 
 @dataclass(frozen=True)
@@ -107,7 +110,12 @@ def seed_scheduler_rngs(seed: int) -> None:
     torch.manual_seed(seed)
 
 
-def run_episode(task: EpisodeTask) -> EpisodeResult:
+def run_episode(
+    task: EpisodeTask, on_reset: Callable[[SparkSchedSimEnv], None] | None = None
+) -> tuple[EpisodeResult, EpisodeTrace]:
+    """Run one episode to the end. `on_reset` is called on the simulator after
+    reset, before the first decision (e.g. to instrument it).
+    """
     seed_scheduler_rngs(task.seed)
     scheduler = build_scheduler(task.scheduler, task.env_cfg["num_executors"])
 
@@ -116,22 +124,29 @@ def run_episode(task: EpisodeTask) -> EpisodeResult:
         env = scheduler.env_wrapper_cls(env)
 
     obs, _ = env.reset(seed=task.seed, options=None)
+    sim = cast(SparkSchedSimEnv, env.unwrapped)
+    if on_reset:
+        on_reset(sim)
     terminated = truncated = False
     decision_times: list[float] = []
+    # simulated time (ms) of each decision. The clock does not move during a
+    # scheduling round, so decisions in one round share a time.
+    sim_times: list[float] = []
 
     while not (terminated or truncated):
+        sim_times.append(sim.wall_time)
         t0 = time.perf_counter()
         action, _ = scheduler.schedule(obs)
         decision_times.append(time.perf_counter() - t0)
         obs, _, terminated, truncated, _ = env.step(action)
-
-    # job durations are in ms of simulated time, report seconds
-    durations = np.array(metrics.job_durations(env)) * 1e-3
-    decision_ms = np.array(decision_times) * 1e3
-    sim = cast(SparkSchedSimEnv, env.unwrapped)
     env.close()
 
-    return EpisodeResult(
+    # job durations are in ms of simulated time, report seconds
+    durations = np.array(metrics.job_durations(sim)) * 1e-3
+    decision_ms = np.array(decision_times) * 1e3
+    event_gap_ms = np.diff(np.unique(sim_times))
+
+    result = EpisodeResult(
         scheduler=task.scheduler,
         seed=task.seed,
         avg_jct_s=float(durations.mean()),
@@ -143,18 +158,22 @@ def run_episode(task: EpisodeTask) -> EpisodeResult:
         num_decisions=len(decision_ms),
         mean_decision_ms=float(decision_ms.mean()),
         p99_decision_ms=float(np.percentile(decision_ms, 99)),
+        mean_event_gap_ms=float(event_gap_ms.mean()),
+        p50_event_gap_ms=float(np.median(event_gap_ms)),
     )
+    return result, EpisodeTrace(decision_ms=decision_ms, event_gap_ms=event_gap_ms)
 
 
 def summarise(results: list[EpisodeResult], sched_names: list[str]) -> None:
     print()
-    print(f"{'scheduler':<12} {'avg JCT (s)':>22} {'mean decision (ms)':>20}")
+    print(f"{'scheduler':<12} {'avg JCT (s)':>22} {'mean decision (ms)':>20} {'mean event gap (ms)':>20}")
     for name in sched_names:
         jct = np.array([r.avg_jct_s for r in results if r.scheduler == name])
         lat = np.array([r.mean_decision_ms for r in results if r.scheduler == name])
+        gap = np.array([r.mean_event_gap_ms for r in results if r.scheduler == name])
         # 95% confidence interval of the mean over seeds (t-distribution)
         half = stats.t.ppf(0.975, len(jct) - 1) * jct.std(ddof=1) / np.sqrt(len(jct))
-        print(f"{name:<12} {jct.mean():>12.1f} +/- {half:<7.1f} {lat.mean():>20.3f}")
+        print(f"{name:<12} {jct.mean():>12.1f} +/- {half:<7.1f} {lat.mean():>20.3f} {gap.mean():>20.0f}")
 
 
 def main() -> None:
@@ -172,15 +191,18 @@ def main() -> None:
     print(f"Env: {env_cfg}")
     print(f"Split: {args.split} (seeds {seeds.start} to {seeds.stop - 1})")
     print(f"Running {len(tasks)} episodes ({args.workers} workers)...", flush=True)
-    results: list[EpisodeResult]
+    outcomes: list[tuple[EpisodeResult, EpisodeTrace]]
     if args.workers > 1:
         with Pool(args.workers) as pool:
-            results = pool.map(run_episode, tasks)
+            outcomes = pool.map(run_episode, tasks)
     else:
-        results = [run_episode(t) for t in tasks]
+        outcomes = [run_episode(t) for t in tasks]
+    results = [r for r, _ in outcomes]
 
     out = args.out or osp.join("results", f"eval_{args.split}_{time.strftime('%Y%m%d_%H%M%S')}.csv")
     write_results(out, results)
+    if args.traces:
+        write_traces(osp.splitext(out)[0] + ".npz", results, [t for _, t in outcomes])
 
     summarise(results, args.schedulers)
     print(f"\nSaved {len(results)} rows to {out}")

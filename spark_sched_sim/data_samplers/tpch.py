@@ -12,6 +12,8 @@ from ..components import Job, Stage
 
 TPCH_URL = "https://bit.ly/3F1Go8t"
 QUERY_SIZES = ["2g", "5g", "10g", "20g", "50g", "80g", "100g"]
+# the Decima paper's input sizes (Section 7.2)
+PAPER_QUERY_SIZES = ["2g", "5g", "10g", "20g", "50g", "100g"]
 NUM_QUERIES = 22
 
 
@@ -22,6 +24,7 @@ class TPCHDataSampler(DataSampler):
         job_arrival_cap: int,
         num_executors: int,
         warmup_delay: int,
+        query_sizes: list[str] | None = None,
         **kwargs,
     ):
         """
@@ -37,10 +40,13 @@ class TPCHDataSampler(DataSampler):
         warmup_delay (int): an executor is slower on its first task from
             a stage if it was previously idle or moving jobs, which is
             caputred by adding a warmup delay (ms) to the task duration
+        query_sizes (optional list[str]): input sizes to sample jobs from,
+            defaults to all sizes in the dataset (`QUERY_SIZES`)
         """
         self.job_arrival_cap = job_arrival_cap
         self.mean_interarrival_time = 1 / job_arrival_rate
         self.warmup_delay = warmup_delay
+        self.query_sizes = query_sizes or QUERY_SIZES
 
         self.np_random = None
         self._init_executor_intervals(num_executors)
@@ -175,7 +181,7 @@ class TPCHDataSampler(DataSampler):
 
     def _sample_job(self, job_id, t_arrival):
         query_num = 1 + self.np_random.integers(NUM_QUERIES)
-        query_size = self.np_random.choice(QUERY_SIZES)
+        query_size = self.np_random.choice(self.query_sizes)
         adj_mat, task_duration_data = self._load_query(query_num, query_size)
 
         num_stages = adj_mat.shape[0]
@@ -260,6 +266,21 @@ class TPCHDataSampler(DataSampler):
             intervals[exec_levels[-1] + 1 : exec_cap] = exec_levels[-1]
 
         self.executor_intervals = intervals
+
+
+class BatchedTPCHDataSampler(TPCHDataSampler):
+    """All `job_arrival_cap` jobs arrive at time 0 and none arrive later.
+    Samples sizes from `PAPER_QUERY_SIZES` unless `query_sizes` is given.
+    `job_arrival_rate` is ignored.
+    """
+
+    def __init__(self, query_sizes: list[str] | None = None, **kwargs) -> None:
+        super().__init__(query_sizes=query_sizes or PAPER_QUERY_SIZES, **kwargs)
+
+    def job_sequence(self, max_time: float) -> list[tuple[float, Job]]:
+        assert self.np_random
+        assert self.job_arrival_cap, "batched arrivals need a job_arrival_cap"
+        return [(0.0, self._sample_job(i, 0.0)) for i in range(self.job_arrival_cap)]
 
 
 class MultiSet:

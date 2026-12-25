@@ -1,7 +1,7 @@
 trainer:
   # where the training happens (cpu, cuda, cuda:0, ...)
   # note: rollouts are always collected using only the CPU
-  device: 'cuda'
+  device: 'cpu'
 
   # name of the trainer's class
   trainer_cls: 'PPO'
@@ -80,8 +80,8 @@ agent:
 env:
   num_executors: 50
   job_arrival_cap: 200
-  job_arrival_rate: 4.e-5
+  job_arrival_rate: 6.e-5
   moving_delay: 2000.
   warmup_delay: 1000.
-  dataset: 'tpch'
+  data_sampler_cls: 'TPCHDataSampler'
   mean_time_limit: 2.e+7

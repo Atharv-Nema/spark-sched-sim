@@ -287,7 +287,8 @@ class Trainer(ABC):
         base_seeds = self.seed + np.arange(self.num_sequences)
         base_seeds = np.repeat(base_seeds, self.num_rollouts)
         seed_step = self.num_sequences
-        lock = mp.Lock()
+        # kept on self: the lock must outlive this method, as workers open it while starting up
+        self.lock = mp.Lock()
         for rank, base_seed in enumerate(base_seeds):
             conn_main, conn_sub = mp.Pipe()
             self.conns += [conn_main]
@@ -304,15 +305,12 @@ class Trainer(ABC):
                     self.stdout_dir,
                     int(base_seed),
                     seed_step,
-                    lock,
+                    self.lock,
                 ),
             )
 
             self.procs += [proc]
             proc.start()
-
-        for proc in self.procs:
-            proc.join(5)
 
     def _terminate_rollout_workers(self) -> None:
         for conn in self.conns:

@@ -11,7 +11,6 @@ import torch
 
 from spark_sched_sim.wrappers import StochasticTimeLimit
 from schedulers import make_scheduler
-from .utils import Profiler  # , HiddenPrints
 from spark_sched_sim.metrics import avg_num_jobs
 
 
@@ -100,8 +99,7 @@ class RolloutWorker(ABC):
             self.scheduler.load_state_dict(data["state_dict"])
 
             try:
-                with Profiler(100):  # , HiddenPrints():
-                    rollout_buffer = self.collect_rollout()
+                rollout_buffer = self.collect_rollout()
 
                 self.conn.send(
                     {"rollout_buffer": rollout_buffer, "stats": self.collect_stats()}

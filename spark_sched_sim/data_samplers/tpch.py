@@ -219,7 +219,8 @@ class TPCHDataSampler(DataSampler):
     def _sample_task_duration(self, data, wave, executor_key, warmup=False):
         """raises an exception if `executor_key` is not found in the durations from `wave`"""
         durations = data[wave][executor_key]
-        duration = self.np_random.choice(durations)
+        # same draw as np_random.choice(durations), but much faster
+        duration = durations[self.np_random.integers(len(durations))]
         if warmup:
             duration += self.warmup_delay
         return duration

@@ -18,14 +18,7 @@ from typing import Annotated
 import numpy as np
 import tyro
 
-from .evaluate import (
-    MAX_SEEDS_PER_SPLIT,
-    SPLIT_SEED_START,
-    EpisodeTask,
-    Split,
-    run_episode,
-)
-from .schemas import EnvArgs, EpisodeResult, write_results
+from .episode import EnvArgs, EpisodeResult, EpisodeTask, Split, run_episode, split_seeds, write_results
 
 
 ALPHA_MIN, ALPHA_MAX, ALPHA_STEP = -2.0, 2.0, 0.1  # the paper's grid
@@ -73,11 +66,8 @@ def report(results: list[EpisodeResult], alphas: list[float]) -> None:
 
 def main() -> None:
     args = tyro.cli(TuneArgs)
-    assert 1 <= args.num_seeds <= MAX_SEEDS_PER_SPLIT
     env_cfg = args.env.to_env_cfg()
-
-    seed_start = SPLIT_SEED_START[args.split]
-    seeds = range(seed_start, seed_start + args.num_seeds)
+    seeds = split_seeds(args.split, args.num_seeds)
     alphas = alpha_grid(ALPHA_MIN, ALPHA_MAX, ALPHA_STEP)
     tasks = [EpisodeTask(f"wfair:{a:g}", env_cfg, s) for a in alphas for s in seeds]
 

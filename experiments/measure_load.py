@@ -16,8 +16,7 @@ import tyro
 
 from spark_sched_sim import SparkSchedSimEnv
 
-from .evaluate import MAX_SEEDS_PER_SPLIT, SPLIT_SEED_START, EpisodeTask, Split, run_episode
-from .schemas import EnvArgs
+from .episode import EnvArgs, EpisodeTask, Split, run_episode, split_seeds
 
 
 @dataclass(frozen=True)
@@ -30,7 +29,6 @@ class LoadArgs:
     split: Split = "val"
     num_seeds: int = 10
     env: Annotated[EnvArgs, tyro.conf.OmitArgPrefixes] = EnvArgs()
-    """job_arrival_rate is ignored (set from interarrivals_s)"""
 
 
 def work_per_job_s(task: EpisodeTask) -> float:
@@ -55,11 +53,9 @@ def work_per_job_s(task: EpisodeTask) -> float:
 
 def main() -> None:
     args = tyro.cli(LoadArgs)
-    assert 1 <= args.num_seeds <= MAX_SEEDS_PER_SPLIT
-    seed_start = SPLIT_SEED_START[args.split]
-    seeds = range(seed_start, seed_start + args.num_seeds)
+    seeds = split_seeds(args.split, args.num_seeds)
     tasks = [
-        EpisodeTask(args.scheduler, replace(args.env, job_arrival_rate=1e-3 / ia).to_env_cfg(), s)
+        EpisodeTask(args.scheduler, replace(args.env, interarrival_s=(ia, ia)).to_env_cfg(), s)
         for ia in args.interarrivals_s
         for s in seeds
     ]

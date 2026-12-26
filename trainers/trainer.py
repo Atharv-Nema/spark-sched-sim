@@ -56,6 +56,10 @@ class Trainer(ABC):
         self.checkpointing_dir = osp.join(self.artifacts_dir, "checkpoints")
         self.use_tensorboard: bool = train_cfg["use_tensorboard"]
         self.checkpointing_freq: int = train_cfg["checkpointing_freq"]
+        # if set to n, the current model is also saved every n iterations, for
+        # learning curves evaluated on unseen job sequences
+        self.snapshot_freq: int | None = train_cfg.get("snapshot_freq")
+        self.snapshot_dir = osp.join(self.artifacts_dir, "snapshots")
         self.env_cfg = env_cfg
 
         self.baseline = Baseline(self.num_sequences, self.num_rollouts)
@@ -98,6 +102,9 @@ class Trainer(ABC):
 
         exception: Exception | None = None
 
+        if self.snapshot_freq:
+            self._snapshot(0)
+
         print("Beginning training.\n", flush=True)
 
         for i in range(self.num_iterations):
@@ -112,10 +119,10 @@ class Trainer(ABC):
 
             # gather
             results = []
-            for i, conn in enumerate(self.conns):
+            for rank, conn in enumerate(self.conns):
                 res = conn.recv()
                 if isinstance(res, Exception):
-                    print(f"An exception occured in process {i}", flush=True)
+                    print(f"An exception occured in process {rank}", flush=True)
                     exception = res
                     break
                 results += [res]
@@ -132,6 +139,9 @@ class Trainer(ABC):
 
             # return params to CPU before scattering updated state dict to the rollout workers
             self.scheduler.to("cpu", non_blocking=True)
+
+            if self.snapshot_freq and (i + 1) % self.snapshot_freq == 0:
+                self._snapshot(i + 1)
 
             avg_num_jobs = self.return_calc.avg_num_jobs or np.mean(
                 [stats["avg_num_jobs"] for stats in rollout_stats_list]
@@ -223,6 +233,9 @@ class Trainer(ABC):
         # model checkpoints
         shutil.rmtree(self.checkpointing_dir, ignore_errors=True)
         os.mkdir(self.checkpointing_dir)
+        shutil.rmtree(self.snapshot_dir, ignore_errors=True)
+        if self.snapshot_freq:
+            os.mkdir(self.snapshot_dir)
 
         # torch
         torch.multiprocessing.set_start_method("spawn")
@@ -260,6 +273,12 @@ class Trainer(ABC):
         torch.save(best_sd, osp.join(dir, "model.pt"))
         with open(osp.join(dir, "state.json"), "w") as fp:
             json.dump(best_state, fp)
+
+    def _snapshot(self, num_updates: int) -> None:
+        """Save the current parameters as snapshots/<num_updates>/model.pt."""
+        dir = osp.join(self.snapshot_dir, str(num_updates))
+        os.mkdir(dir)
+        torch.save(self.scheduler.state_dict(), osp.join(dir, "model.pt"))
 
     def _start_rollout_workers(self) -> None:
         self.procs = []

@@ -23,7 +23,7 @@ import tyro
 from matplotlib.axes import Axes
 from scipy import stats
 
-from .schemas import EpisodeResult, read_results
+from .episode import EpisodeResult, read_results
 
 # Each scheduler keeps the same colour and line style in every figure.
 # Colours are the validated categorical palette in fixed order. Line styles

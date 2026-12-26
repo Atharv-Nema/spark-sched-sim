@@ -28,6 +28,10 @@ trainer:
   # past m iterations is saved
   checkpointing_freq: 50
 
+  # if snapshot_freq = n, then the current model is saved every n iterations
+  # (and before training) to <artifacts_dir>/snapshots/<iteration>/model.pt
+  snapshot_freq: 25
+
   # if true, then records training metrics to a tensorboard file
   use_tensorboard: False
 
@@ -80,7 +84,9 @@ agent:
 env:
   num_executors: 50
   job_arrival_cap: 200
-  job_arrival_rate: 6.e-5
+  # range of the mean interarrival time (ms), drawn uniformly per episode.
+  # [15600., 27800.] gives the mixed workload
+  interarrival_ms: [16700., 16700.]
   moving_delay: 2000.
   warmup_delay: 1000.
   data_sampler_cls: 'TPCHDataSampler'

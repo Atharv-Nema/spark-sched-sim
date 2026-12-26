@@ -1,9 +1,9 @@
-__all__ = ["DataSampler", "TPCHDataSampler", "BatchedTPCHDataSampler", "make_data_sampler"]
+__all__ = ["DataSampler", "TPCHDataSampler", "make_data_sampler"]
 
 from copy import deepcopy
 
 from .data_sampler import DataSampler
-from .tpch import BatchedTPCHDataSampler, TPCHDataSampler
+from .tpch import TPCHDataSampler
 
 
 def make_data_sampler(data_sampler_cfg):

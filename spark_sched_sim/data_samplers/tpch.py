@@ -1,4 +1,5 @@
 import os.path as osp
+from collections.abc import Sequence
 import pathlib
 from io import BytesIO
 from zipfile import ZipFile
@@ -12,15 +13,13 @@ from ..components import Job, Stage
 
 TPCH_URL = "https://bit.ly/3F1Go8t"
 QUERY_SIZES = ["2g", "5g", "10g", "20g", "50g", "80g", "100g"]
-# the Decima paper's input sizes (Section 7.2)
-PAPER_QUERY_SIZES = ["2g", "5g", "10g", "20g", "50g", "100g"]
 NUM_QUERIES = 22
 
 
 class TPCHDataSampler(DataSampler):
     def __init__(
         self,
-        job_arrival_rate: float,
+        interarrival_ms: Sequence[float],
         job_arrival_cap: int,
         num_executors: int,
         warmup_delay: int,
@@ -28,10 +27,10 @@ class TPCHDataSampler(DataSampler):
         **kwargs,
     ):
         """
-        job_arrival_rate (float): non-negative number that controls how
-            quickly new jobs arrive into the system. This is the parameter
-            of an exponential distributions, and so its inverse is the
-            mean job inter-arrival time in ms.
+        interarrival_ms ((min, max)): range of mean job interarrival times
+            (ms). Each episode draws its mean uniformly from this range, and
+            jobs then arrive as a Poisson process with that mean. (0, 0)
+            makes all jobs arrive at time 0.
         job_arrival_cap: (optional int): limit on the number of jobs that
             arrive throughout the simulation. If set to `None`, then the
             episode ends when a time limit is reached.
@@ -44,7 +43,8 @@ class TPCHDataSampler(DataSampler):
             defaults to all sizes in the dataset (`QUERY_SIZES`)
         """
         self.job_arrival_cap = job_arrival_cap
-        self.mean_interarrival_time = 1 / job_arrival_rate
+        self.min_interarrival_ms, self.max_interarrival_ms = interarrival_ms
+        assert 0 <= self.min_interarrival_ms <= self.max_interarrival_ms
         self.warmup_delay = warmup_delay
         self.query_sizes = query_sizes or QUERY_SIZES
 
@@ -59,9 +59,14 @@ class TPCHDataSampler(DataSampler):
 
     def job_sequence(self, max_time):
         """generates a sequence of job arrivals over time, which follow a
-        Poisson process parameterized by `self.job_arrival_rate`
+        Poisson process with a mean interarrival time drawn from
+        `interarrival_ms`
         """
         assert self.np_random
+        lo, hi = self.min_interarrival_ms, self.max_interarrival_ms
+        assert lo <= hi
+        mean_interarrival_ms = self.np_random.uniform(lo, hi) if lo != hi else lo
+        assert mean_interarrival_ms > 0 or self.job_arrival_cap, "zero gaps need a job_arrival_cap"
         job_sequence = []
 
         t = 0
@@ -73,7 +78,7 @@ class TPCHDataSampler(DataSampler):
             job_sequence.append((t, job))
 
             # sample time in ms until next arrival
-            t += self.np_random.exponential(self.mean_interarrival_time)
+            t += self.np_random.exponential(mean_interarrival_ms)
             job_idx += 1
 
         return job_sequence
@@ -266,21 +271,6 @@ class TPCHDataSampler(DataSampler):
             intervals[exec_levels[-1] + 1 : exec_cap] = exec_levels[-1]
 
         self.executor_intervals = intervals
-
-
-class BatchedTPCHDataSampler(TPCHDataSampler):
-    """All `job_arrival_cap` jobs arrive at time 0 and none arrive later.
-    Samples sizes from `PAPER_QUERY_SIZES` unless `query_sizes` is given.
-    `job_arrival_rate` is ignored.
-    """
-
-    def __init__(self, query_sizes: list[str] | None = None, **kwargs) -> None:
-        super().__init__(query_sizes=query_sizes or PAPER_QUERY_SIZES, **kwargs)
-
-    def job_sequence(self, max_time: float) -> list[tuple[float, Job]]:
-        assert self.np_random
-        assert self.job_arrival_cap, "batched arrivals need a job_arrival_cap"
-        return [(0.0, self._sample_job(i, 0.0)) for i in range(self.job_arrival_cap)]
 
 
 class MultiSet:

@@ -15,7 +15,7 @@ from spark_sched_sim import metrics
 ENV_CFG = {
     "num_executors": 10,
     "job_arrival_cap": 50,
-    "job_arrival_rate": 4.0e-5,
+    "interarrival_ms": (25000.0, 25000.0),
     "moving_delay": 2000.0,
     "warmup_delay": 1000.0,
     "data_sampler_cls": "TPCHDataSampler",

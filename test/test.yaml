@@ -36,6 +36,6 @@ env:
   job_arrival_cap: 10
   moving_delay: 2000.
   mean_time_limit: 2.e+7
-  job_arrival_rate: 4.e-5
+  interarrival_ms: [25000., 25000.]
   warmup_delay: 1000.
   data_sampler_cls: 'TPCHDataSampler'

@@ -9,6 +9,7 @@ import torch_geometric as pyg
 import torch_sparse
 
 from ..scheduler import TrainableScheduler
+from .encoders import AttentionDagEncoder, AttentionGlobalEncoder, GATNodeEncoder
 from .env_wrapper import DecimaEnvWrapper
 from . import utils
 
@@ -17,13 +18,14 @@ class DecimaScheduler(TrainableScheduler):
     """Original Decima architecture, which uses asynchronous message passing
     as in DAGNN.
     Paper: https://dl.acm.org/doi/abs/10.1145/3341302.3342080
+    The encoder can be swapped, see `EncoderNetwork`.
     """
 
     def __init__(
         self,
         num_executors: int,
         embed_dim: int,
-        gnn_mlp_kwargs: dict[str, Any],
+        encoder: dict[str, Any],
         policy_mlp_kwargs: dict[str, Any],
         state_dict_path: str | None = None,
         opt_cls: str | None = None,
@@ -40,7 +42,7 @@ class DecimaScheduler(TrainableScheduler):
         self.max_grad_norm = max_grad_norm
         self.num_executors = num_executors
 
-        self.encoder = EncoderNetwork(num_node_features, embed_dim, gnn_mlp_kwargs)
+        self.encoder = EncoderNetwork(num_node_features, embed_dim, **encoder)
 
         emb_dims = {"node": embed_dim, "dag": embed_dim, "glob": embed_dim}
 
@@ -141,13 +143,32 @@ class DecimaScheduler(TrainableScheduler):
 
 class EncoderNetwork(nn.Module):
     def __init__(
-        self, num_node_features: int, embed_dim: int, mlp_kwargs: dict[str, Any]
+        self,
+        num_node_features: int,
+        embed_dim: int,
+        node_encoder: dict[str, Any],
+        pooling: dict[str, Any],
     ) -> None:
         super().__init__()
 
-        self.node_encoder = NodeEncoder(num_node_features, embed_dim, mlp_kwargs)
-        self.dag_encoder = DagEncoder(num_node_features, embed_dim, mlp_kwargs)
-        self.global_encoder = GlobalEncoder(embed_dim, mlp_kwargs)
+        self.node_encoder: nn.Module
+        match node_encoder:
+            case {"type": "gnn", **kwargs}:
+                self.node_encoder = GNNNodeEncoder(
+                    num_node_features, embed_dim, **kwargs
+                )
+            case {"type": "gat", **kwargs}:
+                self.node_encoder = GATNodeEncoder(
+                    num_node_features, embed_dim, **kwargs
+                )
+            case _:
+                raise ValueError(f"unknown node encoder: {node_encoder}")
+
+        attention, mlp_kwargs = pooling["attention"], pooling["mlp_kwargs"]
+        dag_cls = AttentionDagEncoder if attention else DagEncoder
+        glob_cls = AttentionGlobalEncoder if attention else GlobalEncoder
+        self.dag_encoder = dag_cls(num_node_features, embed_dim, mlp_kwargs)
+        self.global_encoder = glob_cls(embed_dim, mlp_kwargs)
 
     def forward(self, dag_batch: pyg.data.Batch) -> dict[str, Tensor]:
         """
@@ -170,7 +191,7 @@ class EncoderNetwork(nn.Module):
         return {"node": h_node, "dag": h_dag, "glob": h_glob}
 
 
-class NodeEncoder(nn.Module):
+class GNNNodeEncoder(nn.Module):
     def __init__(
         self,
         num_node_features: int,

@@ -70,12 +70,18 @@ trainer:
 agent:
   agent_cls: 'DecimaScheduler'
   embed_dim: 16
-  gnn_mlp_kwargs:
-    hid_dims: [32, 16]
-    act_cls: 'LeakyReLU'
-    act_kwargs:
-      inplace: True
-      negative_slope: .2
+  encoder:
+    node_encoder:
+      type: 'gnn'
+      mlp_kwargs: &mlp
+        hid_dims: [32, 16]
+        act_cls: 'LeakyReLU'
+        act_kwargs:
+          inplace: True
+          negative_slope: .2
+    pooling:
+      attention: False
+      mlp_kwargs: *mlp
   policy_mlp_kwargs:
     hid_dims: [64, 64]
     act_cls: 'Tanh'

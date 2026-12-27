@@ -9,7 +9,12 @@ import torch_geometric as pyg
 import torch_sparse
 
 from ..scheduler import TrainableScheduler
-from .encoders import AttentionDagEncoder, AttentionGlobalEncoder, GATNodeEncoder
+from .encoders import (
+    AttentionDagEncoder,
+    AttentionGlobalEncoder,
+    GATNodeEncoder,
+    TransformerNodeEncoder,
+)
 from .env_wrapper import DecimaEnvWrapper
 from . import utils
 
@@ -159,6 +164,10 @@ class EncoderNetwork(nn.Module):
                 )
             case {"type": "gat", **kwargs}:
                 self.node_encoder = GATNodeEncoder(
+                    num_node_features, embed_dim, **kwargs
+                )
+            case {"type": "transformer", **kwargs}:
+                self.node_encoder = TransformerNodeEncoder(
                     num_node_features, embed_dim, **kwargs
                 )
             case _:

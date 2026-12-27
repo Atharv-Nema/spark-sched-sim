@@ -5,6 +5,7 @@ import sys
 from abc import ABC, abstractmethod
 import os.path as osp
 import random
+from dataclasses import dataclass
 
 import gymnasium as gym
 import torch
@@ -12,6 +13,14 @@ import torch
 from spark_sched_sim.wrappers import StochasticTimeLimit
 from schedulers import make_scheduler
 from spark_sched_sim.metrics import avg_num_jobs
+
+
+@dataclass(frozen=True)
+class WorkerState:
+    """Everything a worker needs to continue a stopped run"""
+
+    reset_count: int
+    rng: tuple[Any, ...]
 
 
 class RolloutBuffer:
@@ -59,6 +68,7 @@ class RolloutWorker(ABC):
         base_seed: int,
         seed_step: int,
         lock: Lock,
+        state: WorkerState | None = None,
     ) -> None:
         self.rank = rank
         self.conn = conn
@@ -88,6 +98,10 @@ class RolloutWorker(ABC):
         torch.manual_seed(rank)
         random.seed(rank)
 
+        if state:
+            self.reset_count = state.reset_count
+            random.setstate(state.rng)
+
         # torch multiprocessing is very slow without this
         torch.set_num_threads(1)
 
@@ -102,7 +116,11 @@ class RolloutWorker(ABC):
                 rollout_buffer = self.collect_rollout()
 
                 self.conn.send(
-                    {"rollout_buffer": rollout_buffer, "stats": self.collect_stats()}
+                    {
+                        "rollout_buffer": rollout_buffer,
+                        "stats": self.collect_stats(),
+                        "worker_state": WorkerState(self.reset_count, random.getstate()),
+                    }
                 )
 
             except Exception as e:
@@ -169,7 +187,7 @@ class RolloutWorkerAsync(RolloutWorker):
     def collect_rollout(self) -> RolloutBuffer:
         rollout_buffer = RolloutBuffer(async_rollouts=True)
 
-        if self.reset_count == 0:
+        if self.next_obs is None:
             self.next_obs, _ = self.env.reset(seed=self.seed)
             self.reset_count += 1
 

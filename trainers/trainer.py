@@ -6,20 +6,37 @@ import os
 import os.path as osp
 import sys
 from copy import deepcopy
+from dataclasses import dataclass
 import json
 import pathlib
 
 import numpy as np
 import torch
+from torch import Tensor
 import multiprocessing as mp
 from torch.utils.tensorboard import SummaryWriter
 
 from schedulers import make_scheduler, TrainableScheduler
-from .rollout_worker import RolloutWorkerSync, RolloutWorkerAsync, RolloutBuffer
+from .rollout_worker import RolloutWorkerSync, RolloutWorkerAsync, RolloutBuffer, WorkerState
 from .utils import Baseline, ReturnsCalculator
 
 
 CfgType = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class TrainingState:
+    """Everything needed to continue a stopped run"""
+
+    resume_check_cfg: CfgType
+    iteration: int
+    """number of completed iterations"""
+    scheduler: dict[str, Tensor]
+    optim: dict[str, Any]
+    best_state: dict[str, Any] | None
+    return_calc: ReturnsCalculator
+    torch_rng: Tensor
+    workers: list[WorkerState]
 
 
 class Trainer(ABC):
@@ -60,6 +77,7 @@ class Trainer(ABC):
         # learning curves evaluated on unseen job sequences
         self.snapshot_freq: int | None = train_cfg.get("snapshot_freq")
         self.snapshot_dir = osp.join(self.artifacts_dir, "snapshots")
+        self.state_path = osp.join(self.artifacts_dir, "training_state.pt")
         self.env_cfg = env_cfg
 
         self.baseline = Baseline(self.num_sequences, self.num_rollouts)
@@ -86,6 +104,13 @@ class Trainer(ABC):
         assert isinstance(scheduler, TrainableScheduler), "scheduler must be trainable."
         self.scheduler: TrainableScheduler = scheduler
 
+        # must be the same when continuing a stopped run (`num_iterations` can change)
+        self.resume_check_cfg: CfgType = {
+            "agent": agent_cfg,
+            "env": env_cfg,
+            "trainer": {k: v for k, v in train_cfg.items() if k != "num_iterations"},
+        }
+
     def train(self) -> None:
         """trains the model on different job arrival sequences.
         For each job sequence:
@@ -93,21 +118,28 @@ class Trainer(ABC):
         - the rollouts are gathered at the center, where model parameters are
             updated, and
         - new model parameters are scattered to the rollout workers
+
+        If `artifacts_dir` holds the state of a stopped run, continues that run.
         """
-        self._setup()
+        state = self._load_state()
+        self._setup(state)
 
         # every n'th iteration, save the best model from the past n iterations,
         # where `n = self.model_save_freq`
-        best_state = None
+        best_state = state.best_state if state else None
+        start = state.iteration if state else 0
 
         exception: Exception | None = None
 
-        if self.snapshot_freq:
+        if self.snapshot_freq and not state:
             self._snapshot(0)
 
-        print("Beginning training.\n", flush=True)
+        if state:
+            print(f"Continuing after iteration {start}.\n", flush=True)
+        else:
+            print("Beginning training.\n", flush=True)
 
-        for i in range(self.num_iterations):
+        for i in range(start, self.num_iterations):
             state_dict = deepcopy(self.scheduler.state_dict())
 
             # # move params to GPU for learning
@@ -160,6 +192,8 @@ class Trainer(ABC):
             if self.use_tensorboard:
                 ep_lens = [len(buff) for buff in rollout_buffers if buff]
                 self._write_stats(i, learning_stats, rollout_stats_list, ep_lens)
+
+            self._save_state(i + 1, best_state, [res["worker_state"] for res in results])
 
             print(
                 f"Iteration {i+1} complete. Avg. # jobs: " f"{avg_num_jobs:.3f}",
@@ -221,21 +255,54 @@ class Trainer(ABC):
             "lgprobs_list": lgprobs_list,
         }
 
-    def _setup(self) -> None:
+    def _load_state(self) -> TrainingState | None:
+        if not osp.exists(self.state_path):
+            return None
+
+        state: TrainingState = torch.load(self.state_path)
+        if state.resume_check_cfg != self.resume_check_cfg:
+            raise ValueError(
+                f"{self.artifacts_dir} holds a run with a different config. "
+                "Use another `artifacts_dir`, or delete the folder to start again."
+            )
+
+        self.scheduler.load_state_dict(state.scheduler)
+        assert self.scheduler.optim
+        self.scheduler.optim.load_state_dict(state.optim)
+        self.return_calc = state.return_calc
+        torch.set_rng_state(state.torch_rng)
+        return state
+
+    def _save_state(
+        self, iteration: int, best_state: dict[str, Any] | None, workers: list[WorkerState]
+    ) -> None:
+        assert self.scheduler.optim
+        state = TrainingState(
+            resume_check_cfg=self.resume_check_cfg,
+            iteration=iteration,
+            scheduler=self.scheduler.state_dict(),
+            optim=self.scheduler.optim.state_dict(),
+            best_state=best_state,
+            return_calc=self.return_calc,
+            torch_rng=torch.get_rng_state(),
+            workers=workers,
+        )
+        # write to a temporary file first, so that stopping midway keeps the old state
+        tmp_path = f"{self.state_path}.tmp"
+        torch.save(state, tmp_path)
+        os.replace(tmp_path, self.state_path)
+
+    def _setup(self, state: TrainingState | None) -> None:
+        if not state:
+            for dir in (self.stdout_dir, self.checkpointing_dir, self.snapshot_dir):
+                shutil.rmtree(dir, ignore_errors=True)
+
         # logging
-        shutil.rmtree(self.stdout_dir, ignore_errors=True)
-        os.mkdir(self.stdout_dir)
+        os.makedirs(self.stdout_dir, exist_ok=True)
         sys.stdout = open(osp.join(self.stdout_dir, "main.out"), "a")
 
         if self.use_tensorboard:
             self.summary_writer = SummaryWriter(self.tb_dir)
-
-        # model checkpoints
-        shutil.rmtree(self.checkpointing_dir, ignore_errors=True)
-        os.mkdir(self.checkpointing_dir)
-        shutil.rmtree(self.snapshot_dir, ignore_errors=True)
-        if self.snapshot_freq:
-            os.mkdir(self.snapshot_dir)
 
         # torch
         torch.multiprocessing.set_start_method("spawn")
@@ -244,7 +311,7 @@ class Trainer(ABC):
 
         self.scheduler.train()
 
-        self._start_rollout_workers()
+        self._start_rollout_workers(state.workers if state else None)
 
     def _cleanup(self) -> None:
         self._terminate_rollout_workers()
@@ -268,7 +335,7 @@ class Trainer(ABC):
 
     def _checkpoint(self, i: int, best_state: dict) -> None:
         dir = osp.join(self.checkpointing_dir, f"{i+1}")
-        os.mkdir(dir)
+        os.makedirs(dir, exist_ok=True)
         best_sd = best_state.pop("state_dict")
         torch.save(best_sd, osp.join(dir, "model.pt"))
         with open(osp.join(dir, "state.json"), "w") as fp:
@@ -277,10 +344,10 @@ class Trainer(ABC):
     def _snapshot(self, num_updates: int) -> None:
         """Save the current parameters as snapshots/<num_updates>/model.pt."""
         dir = osp.join(self.snapshot_dir, str(num_updates))
-        os.mkdir(dir)
+        os.makedirs(dir, exist_ok=True)
         torch.save(self.scheduler.state_dict(), osp.join(dir, "model.pt"))
 
-    def _start_rollout_workers(self) -> None:
+    def _start_rollout_workers(self, states: list[WorkerState] | None) -> None:
         self.procs = []
         self.conns = []
 
@@ -306,6 +373,7 @@ class Trainer(ABC):
                     int(base_seed),
                     seed_step,
                     self.lock,
+                    states[rank] if states else None,
                 ),
             )
 
